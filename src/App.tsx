@@ -13,10 +13,17 @@ import {
   Booking,
   DailyActivity,
   Invoice,
+  InvoiceUpdateInput,
+  CustomerRequest,
+  CustomerRequestInput,
+  PaymentInput,
   Expense,
+  PosCatalogItem,
+  PosCatalogItemInput,
   PayrollPeriod,
   PayrollRecord,
   Equipment,
+  EquipmentCheckout,
   AuditLog,
   Inquiry,
 } from './types';
@@ -28,7 +35,7 @@ import { NavTab } from './components/Navigation';
 import { DashboardView } from './components/DashboardView';
 import { StudentsCrmView } from './components/StudentsCrmView';
 import { CoursesView } from './components/CoursesView';
-import { CalendarView } from './components/CalendarView';
+import { GoogleCalendarView } from './components/GoogleCalendarView';
 import { DailyOpsView } from './components/DailyOpsView';
 import { StaffView } from './components/StaffView';
 import { FinanceView } from './components/FinanceView';
@@ -36,6 +43,9 @@ import { PayrollView } from './components/PayrollView';
 import { EquipmentView } from './components/EquipmentView';
 import { AuditView } from './components/AuditView';
 import { SettingsView } from './components/SettingsView';
+import { NotificationsView } from './components/NotificationsView';
+import { PosView } from './components/PosView';
+import { BrandMark } from './components/BrandMark';
 import {
   Waves,
   Shield,
@@ -54,6 +64,8 @@ export default function App() {
   const [lang, setLang] = useState<Language>('en');
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const demoLoginEnabled = import.meta.env.VITE_ALLOW_DEMO_LOGIN === 'true';
 
   // Core ERP State
   const [students, setStudents] = useState<Student[]>([]);
@@ -64,16 +76,21 @@ export default function App() {
   const [activities, setActivities] = useState<DailyActivity[]>([]);
   const [staff, setStaff] = useState<User[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [customerRequests, setCustomerRequests] = useState<CustomerRequest[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [payrollPeriods, setPayrollPeriods] = useState<PayrollPeriod[]>([]);
   const [payrollRecords, setPayrollRecords] = useState<PayrollRecord[]>([]);
   const [selectedPayrollPeriodId, setSelectedPayrollPeriodId] = useState<string>('');
   const [equipment, setEquipment] = useState<Equipment[]>([]);
+  const [equipmentCheckouts, setEquipmentCheckouts] = useState<EquipmentCheckout[]>([]);
+  const [posCatalogItems, setPosCatalogItems] = useState<PosCatalogItem[]>([]);
+  const [posCatalogError, setPosCatalogError] = useState<string | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
 
-  // Login form state
-  const [loginEmail, setLoginEmail] = useState('owner@freedivedahab.com');
-  const [loginPassword, setLoginPassword] = useState('DahabOwner2026!');
+  // Prefilled owner credentials are a local training convenience only; the
+  // production sign-in form must start empty.
+  const [loginEmail, setLoginEmail] = useState(demoLoginEnabled ? 'owner@freedivedahab.com' : '');
+  const [loginPassword, setLoginPassword] = useState(demoLoginEnabled ? 'DahabOwner2026!' : '');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginSubmitting, setLoginSubmitting] = useState(false);
 
@@ -104,6 +121,8 @@ export default function App() {
         activitiesRes,
         staffRes,
         equipmentRes,
+        equipmentCheckoutsRes,
+        posCatalogRes,
       ] = await Promise.all([
         apiRequest<Student[]>('/api/students').catch(() => []),
         apiRequest<Inquiry[]>('/api/inquiries').catch(() => []),
@@ -113,6 +132,19 @@ export default function App() {
         apiRequest<DailyActivity[]>('/api/activities').catch(() => []),
         apiRequest<User[]>('/api/users').catch(() => []),
         apiRequest<Equipment[]>('/api/equipment').catch(() => []),
+        apiRequest<EquipmentCheckout[]>('/api/equipment/checkouts').catch(() => []),
+        apiRequest<PosCatalogItem[]>('/api/pos/catalog')
+          .then((items) => {
+            if (!Array.isArray(items)) {
+              throw new Error('The POS catalogue response was invalid.');
+            }
+            setPosCatalogError(null);
+            return items;
+          })
+          .catch((error) => {
+            setPosCatalogError(error instanceof Error ? error.message : 'The POS catalogue could not be loaded.');
+            return [];
+          }),
       ]);
 
       setStudents(studentsRes);
@@ -123,17 +155,26 @@ export default function App() {
       setActivities(activitiesRes);
       setStaff(staffRes);
       setEquipment(equipmentRes);
-
+      setEquipmentCheckouts(equipmentCheckoutsRes);
+      setPosCatalogItems(posCatalogRes);
       // Load restricted data based on current user role
       if (currentUser && ['owner', 'finance'].includes(currentUser.role)) {
-        const [invoicesRes, expensesRes] = await Promise.all([
+        const [invoicesRes, requestsRes, expensesRes] = await Promise.all([
           apiRequest<Invoice[]>('/api/finance/invoices').catch(() => []),
+          apiRequest<CustomerRequest[]>('/api/customer-requests').catch(() => []),
           apiRequest<Expense[]>('/api/finance/expenses').catch(() => []),
         ]);
         setInvoices(invoicesRes);
+        setCustomerRequests(requestsRes);
         setExpenses(expensesRes);
+      } else if (currentUser?.role === 'front_desk_crm') {
+        const requestsRes = await apiRequest<CustomerRequest[]>('/api/customer-requests').catch(() => []);
+        setCustomerRequests(requestsRes);
+        setInvoices([]);
+        setExpenses([]);
       } else {
         setInvoices([]);
+        setCustomerRequests([]);
         setExpenses([]);
       }
 
@@ -171,7 +212,12 @@ export default function App() {
           setCurrentUser(res.user);
         }
       } catch {
-        // Fallback to demo login as Center Owner
+        // Passwordless owner sign-in is a local training convenience, never a
+        // production fallback.
+        if (!demoLoginEnabled) {
+          setLoading(false);
+          return;
+        }
         try {
           const loginRes = await apiRequest<{ token: string; user: User }>('/api/auth/switch-demo', {
             method: 'POST',
@@ -187,7 +233,7 @@ export default function App() {
       }
     }
     checkAuth();
-  }, []);
+  }, [demoLoginEnabled]);
 
   // Reload data whenever user changes
   useEffect(() => {
@@ -207,10 +253,14 @@ export default function App() {
       setCurrentUser(res.user);
 
       // Route away if current tab is restricted
-      if (['finance', 'payroll', 'audit'].includes(activeTab)) {
+      if (['finance', 'reports', 'payroll', 'audit', 'pos'].includes(activeTab)) {
         if (activeTab === 'audit' && targetRole !== 'owner') {
           setActiveTab('dashboard');
-        } else if (activeTab === 'finance' && !['owner', 'finance'].includes(targetRole)) {
+        } else if (activeTab === 'reports' && !['owner', 'finance'].includes(targetRole)) {
+          setActiveTab('dashboard');
+        } else if (activeTab === 'pos' && !['owner', 'finance', 'front_desk_crm'].includes(targetRole)) {
+          setActiveTab('dashboard');
+        } else if (activeTab === 'finance' && !['owner', 'finance', 'front_desk_crm'].includes(targetRole)) {
           setActiveTab('dashboard');
         } else if (activeTab === 'payroll' && !['owner', 'finance', 'hr'].includes(targetRole)) {
           setActiveTab('dashboard');
@@ -219,6 +269,11 @@ export default function App() {
     } catch (err: any) {
       alert(err.message || 'Failed to switch role');
     }
+  };
+
+  const handleTabChange = (tab: NavTab) => {
+    setActiveTab(tab);
+    setIsMobileSidebarOpen(false);
   };
 
   // Sign out
@@ -245,7 +300,11 @@ export default function App() {
       setApiToken(res.token);
       setCurrentUser(res.user);
     } catch (err: any) {
-      setLoginError(err.message || 'Login failed. Please verify credentials.');
+      if (err instanceof TypeError) {
+        setLoginError('Cannot reach the operations server. Check the connection and try again.');
+      } else {
+        setLoginError(err.message || 'Login failed. Please verify credentials.');
+      }
     } finally {
       setLoginSubmitting(false);
     }
@@ -289,22 +348,15 @@ export default function App() {
       <div className="min-h-screen bg-[#F4F6FA] dark:bg-[#0F172A] flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-white dark:bg-[#1E293B] border border-[#E8EEF7] dark:border-slate-800 rounded-2xl shadow-xl p-8 space-y-6">
           <div className="text-center space-y-2">
-            <div className="w-14 h-14 rounded-2xl bg-[#4C8BF5] flex items-center justify-center mx-auto text-white shadow-lg shadow-blue-500/20">
-              <svg className="w-8 h-8" viewBox="0 0 40 40" fill="none">
-                <path d="M20 5L31 11.5V23L20 29.5L9 23V11.5L20 5Z" stroke="white" strokeWidth="3" strokeLinejoin="round" />
-                <path d="M14 17L20 13.5L26 17V24L20 27.5L14 24V17Z" fill="white" />
-              </svg>
-            </div>
-            <h1 className="text-2xl font-black tracking-tight text-[#28334E] dark:text-white">
-              Freedive Dahab
-            </h1>
+            <BrandMark className="mx-auto h-28 max-w-[240px]" />
+            <h1 className="sr-only">Freedive Dahab</h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
               Internal Business Operations & CRM System
             </p>
           </div>
 
           {loginError && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/80 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+            <div role="alert" className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/80 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{loginError}</span>
             </div>
@@ -342,6 +394,7 @@ export default function App() {
           </form>
 
           {/* Quick Demo Sign-in Helper */}
+          {demoLoginEnabled && (
           <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
             <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider text-center">
               Quick Role Test
@@ -377,6 +430,7 @@ export default function App() {
               </button>
             </div>
           </div>
+          )}
         </div>
       </div>
     );
@@ -384,6 +438,22 @@ export default function App() {
 
   const instructorsList = staff.filter((s) => ['instructor', 'operations_manager', 'owner'].includes(s.role));
   const isDark = theme === 'dark';
+  const notificationToday = new Date().toISOString().slice(0, 10);
+  const notificationHorizon = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const operationalNotificationCount =
+    inquiries.filter((inquiry) => inquiry.status === 'new').length +
+    equipment.filter((item) => item.quantity_available <= item.low_stock_threshold).length +
+    sessions.filter((session) =>
+      session.status !== 'cancelled' &&
+      session.start_date >= notificationToday &&
+      session.start_date <= notificationHorizon,
+    ).length +
+    activities.filter((activity) =>
+      activity.status !== 'completed' &&
+      activity.status !== 'cancelled_weather' &&
+      activity.activity_date >= notificationToday &&
+      activity.activity_date <= notificationHorizon,
+    ).length;
 
   return (
     <div className={`min-h-screen flex flex-col font-sans selection:bg-[#4C8BF5] selection:text-white ${
@@ -392,7 +462,9 @@ export default function App() {
       {/* Sidebar matching Reference Picture (Left, Full Height with rounded-br-[42px]) */}
       <ReferenceSidebar
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={handleTabChange}
+        isMobileOpen={isMobileSidebarOpen}
+        onCloseMobile={() => setIsMobileSidebarOpen(false)}
         userRole={currentUser.role}
         currentUser={currentUser}
         isCollapsed={isSidebarCollapsed}
@@ -413,6 +485,7 @@ export default function App() {
         <ReferenceNavbar
           currentUser={currentUser}
           onRoleSwitch={handleRoleSwitch}
+          demoEnabled={demoLoginEnabled}
           lang={lang}
           onLanguageChange={setLang}
           onLogout={handleLogout}
@@ -420,24 +493,26 @@ export default function App() {
           onToggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')}
           inquiries={inquiries}
           auditLogs={auditLogs}
-          onNavigateTab={setActiveTab}
+          onNavigateTab={handleTabChange}
+          onToggleMobileMenu={() => setIsMobileSidebarOpen((open) => !open)}
+          notificationCount={operationalNotificationCount}
         />
 
         {/* Content Area */}
         <main className="flex-1 px-4 sm:px-8 py-4 space-y-6 max-w-7xl w-full mx-auto">
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              currentUser={currentUser}
-              students={students}
-              sessions={sessions}
+            {activeTab === 'dashboard' && (
+              <DashboardView
+                currentUser={currentUser}
+                sessions={sessions}
                 activities={activities}
                 equipment={equipment}
                 invoices={invoices}
+                customerRequests={customerRequests}
+                expenses={expenses}
                 inquiries={inquiries}
-                onNavigate={setActiveTab}
+                onNavigate={handleTabChange}
                 onOpenQuickModal={handleOpenQuickModal}
-                lang={lang}
-                theme={theme}
+                onRefresh={loadAllData}
               />
             )}
 
@@ -454,6 +529,18 @@ export default function App() {
                   await apiRequest(`/api/students/${id}/waiver`, {
                     method: 'POST',
                     body: JSON.stringify({ signed, notes }),
+                  });
+                }}
+                onUpdateMedicalClearance={async (id, status) => {
+                  await apiRequest(`/api/students/${id}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ medical_clearance_status: status }),
+                  });
+                }}
+                onUpdateStay={async (id, details) => {
+                  await apiRequest(`/api/students/${id}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify(details),
                   });
                 }}
                 onCreateInquiry={async (data) => {
@@ -482,6 +569,12 @@ export default function App() {
                 onScheduleSession={async (data) => {
                   await apiRequest('/api/sessions', { method: 'POST', body: JSON.stringify(data) });
                 }}
+                onUpdateSession={async (id, data) => {
+                  await apiRequest(`/api/sessions/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+                }}
+                onUpdateBooking={async (id, data) => {
+                  await apiRequest(`/api/bookings/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+                }}
                 onEnrollBooking={async (data) => {
                   await apiRequest('/api/bookings', { method: 'POST', body: JSON.stringify(data) });
                 }}
@@ -490,11 +583,41 @@ export default function App() {
             )}
 
             {activeTab === 'calendar' && (
-              <CalendarView
+              <GoogleCalendarView />
+            )}
+
+            {activeTab === 'notifications' && (
+              <NotificationsView
                 sessions={sessions}
                 activities={activities}
-                instructors={instructorsList}
-                lang={lang}
+                equipment={equipment}
+                inquiries={inquiries}
+                onNavigate={handleTabChange}
+              />
+            )}
+
+            {activeTab === 'pos' && (
+              <PosView
+                students={students}
+                equipment={equipment}
+                catalogItems={posCatalogItems}
+                catalogError={posCatalogError}
+                userRole={currentUser.role}
+                onCreateCustomerRequest={async (data: CustomerRequestInput) => {
+                  await apiRequest('/api/customer-requests', { method: 'POST', body: JSON.stringify(data) });
+                }}
+                onSaveCatalogItem={async (data: PosCatalogItemInput, id?: string) => {
+                  await apiRequest(id ? `/api/pos/catalog/${id}` : '/api/pos/catalog', {
+                    method: id ? 'PATCH' : 'POST',
+                    body: JSON.stringify(data),
+                  });
+                  await loadAllData();
+                }}
+                onArchiveCatalogItem={async (id: string) => {
+                  await apiRequest(`/api/pos/catalog/${id}`, { method: 'DELETE' });
+                  await loadAllData();
+                }}
+                onRefresh={loadAllData}
               />
             )}
 
@@ -537,9 +660,12 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'finance' && (
+            {(activeTab === 'finance' || activeTab === 'reports') && (
               <FinanceView
+                key={activeTab}
+                initialTab={activeTab === 'reports' ? 'history' : undefined}
                 invoices={invoices}
+                customerRequests={customerRequests}
                 expenses={expenses}
                 students={students}
                 userRole={currentUser.role}
@@ -547,10 +673,25 @@ export default function App() {
                 onCreateInvoice={async (data) => {
                   await apiRequest('/api/finance/invoices', { method: 'POST', body: JSON.stringify(data) });
                 }}
+                onUpdateInvoice={async (invoiceId: string, changes: InvoiceUpdateInput) => {
+                  await apiRequest(`/api/finance/invoices/${invoiceId}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify(changes),
+                  });
+                }}
                 onRecordPayment={async (invId, pmt) => {
                   await apiRequest(`/api/finance/invoices/${invId}/payments`, {
                     method: 'POST',
                     body: JSON.stringify(pmt),
+                  });
+                }}
+                onCreateCustomerRequest={async (data: CustomerRequestInput) => {
+                  await apiRequest('/api/customer-requests', { method: 'POST', body: JSON.stringify(data) });
+                }}
+                onRecordCustomerRequestPayment={async (requestId: string, payment: PaymentInput) => {
+                  await apiRequest(`/api/customer-requests/${requestId}/payments`, {
+                    method: 'POST',
+                    body: JSON.stringify(payment),
                   });
                 }}
                 onCreateExpense={async (data) => {
@@ -587,6 +728,7 @@ export default function App() {
             {activeTab === 'equipment' && (
               <EquipmentView
                 equipment={equipment}
+                checkouts={equipmentCheckouts}
                 students={students}
                 instructors={instructorsList}
                 userRole={currentUser.role}

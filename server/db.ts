@@ -1,15 +1,33 @@
 import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
+import { initialPosCatalog } from '../src/data/posCatalog.js';
 
-// Ensure data directory exists
-const dataDir = path.resolve(process.cwd(), 'data');
+// Hosting providers mount a persistent volume and point DATA_DIR at it so the
+// SQLite file survives restarts and redeploys.
+const dataDir = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(dataDir)) {
   fs.mkdirSync(dataDir, { recursive: true });
 }
 
 const dbPath = path.join(dataDir, 'freedive_dahab.db');
 export const db = new Database(dbPath);
+
+export type BookingSafetyRules = {
+  waiver_valid_days: number;
+  minimum_deposit_percent: number;
+  max_divers_per_buoy: number;
+  ras_mohamed_min_participants: number;
+};
+
+export const DEFAULT_BOOKING_SAFETY_RULES: BookingSafetyRules = {
+  waiver_valid_days: 365,
+  minimum_deposit_percent: 30,
+  max_divers_per_buoy: 3,
+  ras_mohamed_min_participants: 4,
+};
 
 // Enable WAL mode for high concurrency & foreign keys
 db.pragma('journal_mode = WAL');
@@ -29,7 +47,7 @@ export function initializeDatabase() {
       phone TEXT,
       emergency_contact TEXT,
       languages TEXT DEFAULT '["English"]',
-      certifications TEXT DEFAULT '[]', -- e.g. ["AIDA Instructor", "Molchanovs W2I"]
+      certifications TEXT DEFAULT '[]', -- e.g. ["SSI Instructor", "SSI Level 3"]
       hourly_rate REAL DEFAULT 0,
       session_commission REAL DEFAULT 0,
       monthly_salary REAL DEFAULT 0,
@@ -67,14 +85,20 @@ export function initializeDatabase() {
       last_name TEXT NOT NULL,
       email TEXT UNIQUE NOT NULL,
       phone TEXT,
+      whatsapp TEXT,
+      arrival_date TEXT,
+      departure_date TEXT, -- Check-out date of the customer's stay
+      needs_accommodation INTEGER NOT NULL DEFAULT 0,
+      needs_airport_transfer INTEGER NOT NULL DEFAULT 0,
       nationality TEXT,
       date_of_birth TEXT,
-      certification_agency TEXT, -- 'AIDA', 'Molchanovs', 'SSI', 'PADI', 'None'
+      certification_agency TEXT, -- 'SSI', 'Freedive Dahab Specialty', or a prior agency the diver trained with
       certification_level TEXT,
       total_depth_pb REAL DEFAULT 0, -- Personal best depth in meters
       static_apnea_pb TEXT, -- e.g. "04:15"
       medical_waiver_signed INTEGER NOT NULL DEFAULT 0,
       medical_waiver_date TEXT,
+      medical_clearance_status TEXT NOT NULL DEFAULT 'unknown',
       medical_notes TEXT, -- Confidential: only authorized roles (owner, operations_manager, hr)
       emergency_contact_name TEXT,
       emergency_contact_phone TEXT,
@@ -110,7 +134,7 @@ export function initializeDatabase() {
       id TEXT PRIMARY KEY,
       code TEXT UNIQUE NOT NULL,
       title TEXT NOT NULL,
-      agency TEXT NOT NULL, -- 'AIDA', 'Molchanovs', 'Freedive Dahab Specialty'
+      agency TEXT NOT NULL, -- 'SSI', 'Freedive Dahab Specialty'
       level TEXT NOT NULL, -- 'Beginner', 'Intermediate', 'Advanced', 'Master', 'Specialty'
       duration_days INTEGER NOT NULL DEFAULT 2,
       max_capacity INTEGER NOT NULL DEFAULT 4,
@@ -120,6 +144,26 @@ export function initializeDatabase() {
       prerequisites TEXT,
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL
+    );
+
+    -- POS products and services, independent from scheduled course records
+    CREATE TABLE IF NOT EXISTS pos_catalog_items (
+      id TEXT PRIMARY KEY,
+      group_name TEXT NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      price REAL,
+      price_currency TEXT,
+      unit TEXT,
+      description TEXT,
+      tier_minimum_quantity INTEGER,
+      tier_unit_price REAL,
+      stay_discount INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      created_by TEXT,
+      updated_by TEXT
     );
 
     -- Course Sessions / Scheduled Courses
@@ -132,6 +176,7 @@ export function initializeDatabase() {
       location TEXT NOT NULL DEFAULT 'Lighthouse Bay / Blue Hole',
       status TEXT NOT NULL DEFAULT 'scheduled', -- 'scheduled', 'in_progress', 'completed', 'cancelled'
       max_capacity INTEGER NOT NULL DEFAULT 4,
+      buoy_count INTEGER NOT NULL DEFAULT 0,
       notes TEXT,
       created_at TEXT NOT NULL,
       FOREIGN KEY(course_id) REFERENCES courses(id) ON DELETE RESTRICT,
@@ -150,6 +195,8 @@ export function initializeDatabase() {
       price REAL NOT NULL,
       currency TEXT NOT NULL DEFAULT 'EUR',
       payment_status TEXT NOT NULL DEFAULT 'unpaid', -- 'unpaid', 'partially_paid', 'paid', 'refunded'
+      prerequisites_verified INTEGER NOT NULL DEFAULT 0,
+      assigned_buoy INTEGER,
       notes TEXT,
       created_by TEXT,
       created_at TEXT NOT NULL,
@@ -219,10 +266,13 @@ export function initializeDatabase() {
     CREATE TABLE IF NOT EXISTS invoice_items (
       id TEXT PRIMARY KEY,
       invoice_id TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'other',
       description TEXT NOT NULL,
       quantity REAL NOT NULL DEFAULT 1,
       unit_price REAL NOT NULL DEFAULT 0,
       total_price REAL NOT NULL DEFAULT 0,
+      check_in_date TEXT,
+      check_out_date TEXT,
       FOREIGN KEY(invoice_id) REFERENCES invoices(id) ON DELETE CASCADE
     );
 
@@ -233,12 +283,29 @@ export function initializeDatabase() {
       amount REAL NOT NULL,
       currency TEXT NOT NULL DEFAULT 'EUR',
       payment_method TEXT NOT NULL DEFAULT 'Cash EUR', -- 'Cash EUR', 'Cash EGP', 'Credit Card', 'Bank Transfer', 'InstaPay Egypt'
+      payment_account TEXT,
       payment_date TEXT NOT NULL,
       reference_number TEXT,
       notes TEXT,
+      invoice_amount_cents INTEGER,
+      eur_amount_cents INTEGER,
+      exchange_rate_to_eur REAL,
       recorded_by TEXT,
       created_at TEXT NOT NULL,
       FOREIGN KEY(invoice_id) REFERENCES invoices(id) ON DELETE RESTRICT
+    );
+
+    -- Customer requests are invoiced through the existing billing ledger.
+    CREATE TABLE IF NOT EXISTS customer_requests (
+      id TEXT PRIMARY KEY,
+      request_number TEXT UNIQUE NOT NULL,
+      invoice_id TEXT UNIQUE NOT NULL,
+      special_request TEXT,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY(invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+      FOREIGN KEY(created_by) REFERENCES users(id) ON DELETE SET NULL
     );
 
     -- Supplier Bills & Center Expenses
@@ -249,6 +316,8 @@ export function initializeDatabase() {
       vendor_name TEXT NOT NULL,
       amount REAL NOT NULL,
       currency TEXT NOT NULL DEFAULT 'EGP',
+      payment_method TEXT,
+      payment_account TEXT,
       expense_date TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'approved', -- 'pending_approval', 'approved', 'paid', 'rejected'
       approved_by TEXT,
@@ -257,6 +326,75 @@ export function initializeDatabase() {
       created_by TEXT,
       created_at TEXT NOT NULL,
       FOREIGN KEY(approved_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    -- Payment service/beneficiary snapshots survive edits to invoice line items.
+    CREATE TABLE IF NOT EXISTS payment_allocations (
+      id TEXT PRIMARY KEY,
+      payment_id TEXT NOT NULL,
+      invoice_item_id TEXT,
+      service_label TEXT NOT NULL,
+      service_category TEXT NOT NULL,
+      beneficiary_student_id TEXT,
+      amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(payment_id) REFERENCES payments(id) ON DELETE RESTRICT,
+      FOREIGN KEY(invoice_item_id) REFERENCES invoice_items(id) ON DELETE SET NULL,
+      FOREIGN KEY(beneficiary_student_id) REFERENCES students(id) ON DELETE SET NULL
+    );
+
+    -- Corrections are appended to the receipt they adjust; they are never overwritten.
+    CREATE TABLE IF NOT EXISTS payment_adjustments (
+      id TEXT PRIMARY KEY,
+      payment_id TEXT NOT NULL,
+      adjustment_type TEXT NOT NULL CHECK (adjustment_type IN ('refund', 'reversal', 'correction')),
+      direction TEXT NOT NULL CHECK (direction IN ('debit', 'credit')),
+      amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+      adjustment_date TEXT NOT NULL,
+      payment_method TEXT NOT NULL,
+      payment_account TEXT NOT NULL,
+      cash_amount_cents INTEGER,
+      eur_amount_cents INTEGER,
+      reason TEXT NOT NULL,
+      reference_number TEXT,
+      recorded_by TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(payment_id) REFERENCES payments(id) ON DELETE RESTRICT,
+      FOREIGN KEY(recorded_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS payment_adjustment_allocations (
+      id TEXT PRIMARY KEY,
+      adjustment_id TEXT NOT NULL,
+      payment_allocation_id TEXT,
+      invoice_item_id TEXT,
+      service_label TEXT NOT NULL,
+      service_category TEXT NOT NULL,
+      beneficiary_student_id TEXT,
+      amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(adjustment_id) REFERENCES payment_adjustments(id) ON DELETE RESTRICT,
+      FOREIGN KEY(payment_allocation_id) REFERENCES payment_allocations(id) ON DELETE SET NULL,
+      FOREIGN KEY(invoice_item_id) REFERENCES invoice_items(id) ON DELETE SET NULL,
+      FOREIGN KEY(beneficiary_student_id) REFERENCES students(id) ON DELETE SET NULL
+    );
+
+    -- Transfers and exchanges are balance movements, not revenue or expense rows.
+    CREATE TABLE IF NOT EXISTS finance_account_movements (
+      id TEXT PRIMARY KEY,
+      movement_type TEXT NOT NULL CHECK (movement_type IN ('transfer', 'exchange')),
+      from_account TEXT NOT NULL,
+      from_currency TEXT NOT NULL,
+      from_amount_cents INTEGER NOT NULL CHECK (from_amount_cents > 0),
+      to_account TEXT NOT NULL,
+      to_currency TEXT NOT NULL,
+      to_amount_cents INTEGER NOT NULL CHECK (to_amount_cents > 0),
+      movement_date TEXT NOT NULL,
+      reference_number TEXT,
+      notes TEXT,
+      recorded_by TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(recorded_by) REFERENCES users(id) ON DELETE SET NULL
     );
 
     -- Payroll Periods
@@ -337,6 +475,13 @@ export function initializeDatabase() {
       value TEXT NOT NULL
     );
 
+    -- Center business profile & notification preferences (key-value)
+    CREATE TABLE IF NOT EXISTS center_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT,
+      updated_at TEXT
+    );
+
     -- Indices for quick lookup and high performance
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
@@ -347,5 +492,207 @@ export function initializeDatabase() {
     CREATE INDEX IF NOT EXISTS idx_invoices_status ON invoices(status);
     CREATE INDEX IF NOT EXISTS idx_payroll_period ON payroll_records(period_id);
     CREATE INDEX IF NOT EXISTS idx_equipment_cat ON equipment(category);
+    CREATE INDEX IF NOT EXISTS idx_customer_requests_created ON customer_requests(created_at);
+    CREATE INDEX IF NOT EXISTS idx_payment_allocations_payment ON payment_allocations(payment_id);
+    CREATE INDEX IF NOT EXISTS idx_payment_adjustments_payment ON payment_adjustments(payment_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_payment_adjustment_allocations_adjustment ON payment_adjustment_allocations(adjustment_id);
+    CREATE INDEX IF NOT EXISTS idx_finance_movements_date ON finance_account_movements(movement_date, movement_type);
+
+    CREATE TRIGGER IF NOT EXISTS payment_allocations_no_update
+    BEFORE UPDATE ON payment_allocations
+    WHEN NEW.id IS NOT OLD.id OR NEW.payment_id IS NOT OLD.payment_id OR
+      (NEW.invoice_item_id IS NOT OLD.invoice_item_id AND NEW.invoice_item_id IS NOT NULL) OR
+      (NEW.beneficiary_student_id IS NOT OLD.beneficiary_student_id AND NEW.beneficiary_student_id IS NOT NULL) OR
+      NEW.service_label IS NOT OLD.service_label OR NEW.service_category IS NOT OLD.service_category OR
+      NEW.amount_cents IS NOT OLD.amount_cents OR NEW.created_at IS NOT OLD.created_at BEGIN
+      SELECT RAISE(ABORT, 'payment allocations are append-only');
+    END;
+    CREATE TRIGGER IF NOT EXISTS payment_allocations_no_delete
+    BEFORE DELETE ON payment_allocations BEGIN
+      SELECT RAISE(ABORT, 'payment allocations are append-only');
+    END;
+    CREATE TRIGGER IF NOT EXISTS payment_adjustment_allocations_no_update
+    BEFORE UPDATE ON payment_adjustment_allocations
+    WHEN NEW.id IS NOT OLD.id OR NEW.adjustment_id IS NOT OLD.adjustment_id OR
+      (NEW.payment_allocation_id IS NOT OLD.payment_allocation_id AND NEW.payment_allocation_id IS NOT NULL) OR
+      (NEW.invoice_item_id IS NOT OLD.invoice_item_id AND NEW.invoice_item_id IS NOT NULL) OR
+      (NEW.beneficiary_student_id IS NOT OLD.beneficiary_student_id AND NEW.beneficiary_student_id IS NOT NULL) OR
+      NEW.service_label IS NOT OLD.service_label OR NEW.service_category IS NOT OLD.service_category OR
+      NEW.amount_cents IS NOT OLD.amount_cents OR NEW.created_at IS NOT OLD.created_at BEGIN
+      SELECT RAISE(ABORT, 'payment adjustment allocations are append-only');
+    END;
+    CREATE TRIGGER IF NOT EXISTS payment_adjustment_allocations_no_delete
+    BEFORE DELETE ON payment_adjustment_allocations BEGIN
+      SELECT RAISE(ABORT, 'payment adjustment allocations are append-only');
+    END;
+    CREATE TRIGGER IF NOT EXISTS payment_adjustments_no_update
+    BEFORE UPDATE ON payment_adjustments BEGIN
+      SELECT RAISE(ABORT, 'payment adjustments are append-only');
+    END;
+    CREATE TRIGGER IF NOT EXISTS payment_adjustments_no_delete
+    BEFORE DELETE ON payment_adjustments BEGIN
+      SELECT RAISE(ABORT, 'payment adjustments are append-only');
+    END;
+    CREATE TRIGGER IF NOT EXISTS finance_movements_no_update
+    BEFORE UPDATE ON finance_account_movements BEGIN
+      SELECT RAISE(ABORT, 'account movements are append-only');
+    END;
+    CREATE TRIGGER IF NOT EXISTS finance_movements_no_delete
+    BEFORE DELETE ON finance_account_movements BEGIN
+      SELECT RAISE(ABORT, 'account movements are append-only');
+    END;
   `);
+
+  const paymentColumns = db.pragma('table_info(payments)') as Array<{ name: string }>;
+  if (!paymentColumns.some((column) => column.name === 'payment_account')) {
+    db.exec('ALTER TABLE payments ADD COLUMN payment_account TEXT');
+  }
+  if (!paymentColumns.some((column) => column.name === 'invoice_amount_cents')) {
+    db.exec('ALTER TABLE payments ADD COLUMN invoice_amount_cents INTEGER');
+  }
+  if (!paymentColumns.some((column) => column.name === 'eur_amount_cents')) {
+    db.exec('ALTER TABLE payments ADD COLUMN eur_amount_cents INTEGER');
+  }
+  if (!paymentColumns.some((column) => column.name === 'exchange_rate_to_eur')) {
+    db.exec('ALTER TABLE payments ADD COLUMN exchange_rate_to_eur REAL');
+  }
+
+  const paymentAdjustmentColumns = db.pragma('table_info(payment_adjustments)') as Array<{ name: string }>;
+  if (!paymentAdjustmentColumns.some((column) => column.name === 'cash_amount_cents')) {
+    db.exec('ALTER TABLE payment_adjustments ADD COLUMN cash_amount_cents INTEGER');
+  }
+  if (!paymentAdjustmentColumns.some((column) => column.name === 'eur_amount_cents')) {
+    db.exec('ALTER TABLE payment_adjustments ADD COLUMN eur_amount_cents INTEGER');
+  }
+
+  const expenseColumns = db.pragma('table_info(expenses)') as Array<{ name: string }>;
+  if (!expenseColumns.some((column) => column.name === 'payment_method')) {
+    db.exec('ALTER TABLE expenses ADD COLUMN payment_method TEXT');
+  }
+  if (!expenseColumns.some((column) => column.name === 'payment_account')) {
+    db.exec('ALTER TABLE expenses ADD COLUMN payment_account TEXT');
+  }
+
+  const invoiceItemColumns = db.pragma('table_info(invoice_items)') as Array<{ name: string }>;
+  if (!invoiceItemColumns.some((column) => column.name === 'category')) {
+    db.exec("ALTER TABLE invoice_items ADD COLUMN category TEXT NOT NULL DEFAULT 'other'");
+  }
+  if (!invoiceItemColumns.some((column) => column.name === 'check_in_date')) {
+    db.exec('ALTER TABLE invoice_items ADD COLUMN check_in_date TEXT');
+  }
+  if (!invoiceItemColumns.some((column) => column.name === 'check_out_date')) {
+    db.exec('ALTER TABLE invoice_items ADD COLUMN check_out_date TEXT');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_invoice_items_stay_dates ON invoice_items(category, check_in_date, check_out_date)');
+
+  const studentColumns = db.pragma('table_info(students)') as Array<{ name: string }>;
+  if (!studentColumns.some((column) => column.name === 'medical_clearance_status')) {
+    db.exec("ALTER TABLE students ADD COLUMN medical_clearance_status TEXT NOT NULL DEFAULT 'unknown'");
+  }
+  if (!studentColumns.some((column) => column.name === 'whatsapp')) {
+    db.exec('ALTER TABLE students ADD COLUMN whatsapp TEXT');
+  }
+  if (!studentColumns.some((column) => column.name === 'arrival_date')) {
+    db.exec('ALTER TABLE students ADD COLUMN arrival_date TEXT');
+  }
+  if (!studentColumns.some((column) => column.name === 'departure_date')) {
+    db.exec('ALTER TABLE students ADD COLUMN departure_date TEXT');
+  }
+  if (!studentColumns.some((column) => column.name === 'needs_accommodation')) {
+    db.exec('ALTER TABLE students ADD COLUMN needs_accommodation INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!studentColumns.some((column) => column.name === 'needs_airport_transfer')) {
+    db.exec('ALTER TABLE students ADD COLUMN needs_airport_transfer INTEGER NOT NULL DEFAULT 0');
+  }
+
+  const courseSessionColumns = db.pragma('table_info(course_sessions)') as Array<{ name: string }>;
+  if (!courseSessionColumns.some((column) => column.name === 'buoy_count')) {
+    db.exec('ALTER TABLE course_sessions ADD COLUMN buoy_count INTEGER NOT NULL DEFAULT 0');
+  }
+
+  const bookingColumns = db.pragma('table_info(bookings)') as Array<{ name: string }>;
+  if (!bookingColumns.some((column) => column.name === 'prerequisites_verified')) {
+    db.exec('ALTER TABLE bookings ADD COLUMN prerequisites_verified INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!bookingColumns.some((column) => column.name === 'assigned_buoy')) {
+    db.exec('ALTER TABLE bookings ADD COLUMN assigned_buoy INTEGER');
+  }
+
+  db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
+    .run('booking_safety_rules', JSON.stringify(DEFAULT_BOOKING_SAFETY_RULES));
+
+  const insertCatalogItem = db.prepare(`
+    INSERT OR IGNORE INTO pos_catalog_items (
+      id, group_name, name, category, price, price_currency, unit, description,
+      tier_minimum_quantity, tier_unit_price, stay_discount, is_active, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+  `);
+  const seededAt = new Date().toISOString();
+  for (const item of initialPosCatalog) {
+    insertCatalogItem.run(
+      item.id,
+      item.group,
+      item.name,
+      item.category,
+      item.price ?? null,
+      item.priceCurrency ?? null,
+      item.unit ?? null,
+      item.description ?? null,
+      item.tier?.minimumQuantity ?? null,
+      item.tier?.unitPrice ?? null,
+      item.stayDiscount ? 1 : 0,
+      seededAt,
+      seededAt,
+    );
+  }
+
+  db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
+    .run('finance_categories', JSON.stringify({
+      expense: [
+        'Taxi driving', 'Safe-cash-safe', 'Laundry', 'Room cleaning', 'Blue folder',
+        'Internet/phone', 'Taxi shopping', 'DC maintenance/renewal',
+        'EQ maintenance/renewal', 'Water tank', 'Water bottles', 'Water card',
+        'Airport taxi', 'Electricity', 'Desert dinner excursion', 'Ras Mohammed excursion',
+        'Cleaning supplies', 'Stationery', 'Salary', 'SSI kits', 'Company documents/legal fees', 'Other',
+        'Oxygen & Safety Gas', 'Boat Charter & Captain', 'Equipment Maintenance', 'Dive Site Entry Fees',
+      ],
+      billing: ['Bill customer', 'Course', 'Package', 'Accommodation', 'Activity', 'Workshop', 'Training session', 'Gear rental', 'Shop product', 'Other'],
+      income: ['FDD Income Receipt'],
+    }));
+
+  const categoryMigration = db.prepare("SELECT value FROM settings WHERE key = 'finance_categories_migration_v1'").get();
+  if (!categoryMigration) {
+    const storedCategories = db.prepare("SELECT value FROM settings WHERE key = 'finance_categories'").get() as { value: string } | undefined;
+    if (storedCategories) {
+      try {
+        const categories = JSON.parse(storedCategories.value) as { expense?: unknown; billing?: unknown; income?: unknown };
+        if (Array.isArray(categories.expense) && Array.isArray(categories.billing) && Array.isArray(categories.income)) {
+          const expense = [...categories.expense] as string[];
+          const billing = [...categories.billing] as string[];
+          const normalizeCategory = (category: string) => {
+            const normalized = category.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+            return normalized === 'training' ? 'training session' : normalized === 'shop' ? 'shop product' : normalized;
+          };
+          if (!billing.some((category) => normalizeCategory(category) === 'bill customer')) {
+            billing.unshift('Bill customer');
+          }
+          const usedExpenses = db.prepare('SELECT DISTINCT category FROM expenses').all() as Array<{ category: string }>;
+          const usedBilling = db.prepare('SELECT DISTINCT category FROM invoice_items').all() as Array<{ category: string }>;
+          for (const { category } of usedExpenses) {
+            if (!expense.includes(category)) expense.push(category);
+          }
+          for (const { category } of usedBilling) {
+            if (!billing.some((configured) => normalizeCategory(configured) === normalizeCategory(category))) {
+              billing.push(category);
+            }
+          }
+          db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)')
+            .run('finance_categories', JSON.stringify({ ...categories, expense, billing }));
+          db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('finance_categories_migration_v1', '1');
+        }
+      } catch {
+        // Keep invalid settings visible to the finance API rather than masking them.
+      }
+    }
+  }
 }
