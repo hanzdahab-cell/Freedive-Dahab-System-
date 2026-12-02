@@ -335,6 +335,32 @@ test('customer workspace attaches the invoice to a selected registered student a
   assert.deepEqual(line, { unit_price: 0, service_start_date: '2026-12-02' });
 });
 
+test('customer workspace saves typed customer and service details without optional trip or service dates', async () => {
+  const result = await request('/customers/with-invoice', 'POST', {
+    customer: {
+      first_name: 'Freewrite', last_name: 'Customer', email: 'freewrite.customer@example.test',
+      whatsapp: '+201234567890', transportation_requirements: 'Meet at the north entrance',
+    },
+    invoice: {
+      issue_date: '2026-12-02', due_date: '2026-12-02', currency: 'EUR',
+      items: [{ category: 'other', description: 'Custom coaching package', quantity: 1, unit_price: 125 }],
+    },
+  });
+
+  assert.equal(result.status, 201);
+  const customer = db.prepare('SELECT arrival_date, departure_date, whatsapp, transportation_requirements FROM students WHERE email = ?')
+    .get('freewrite.customer@example.test');
+  assert.deepEqual(customer, {
+    arrival_date: null,
+    departure_date: null,
+    whatsapp: '+201234567890',
+    transportation_requirements: 'Meet at the north entrance',
+  });
+  const item = db.prepare('SELECT category, description, service_start_date FROM invoice_items WHERE invoice_id = ?')
+    .get(result.data.invoiceId);
+  assert.deepEqual(item, { category: 'other', description: 'Custom coaching package', service_start_date: null });
+});
+
 test('invoice edits reject invalid services and totals below payments already received', async () => {
   const tooSmall = await request('/finance/invoices/inv_finance_edit_test', 'PATCH', {
     issue_date: '2026-01-01',

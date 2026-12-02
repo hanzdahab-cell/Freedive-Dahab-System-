@@ -13,16 +13,16 @@ export interface CustomerInvoiceDraftPayload {
 interface DraftItem { catalogId: string; description: string; category: string; price: string; currency: string; startDate: string; startTime: string; }
 interface Props { catalog: PosCatalogItem[]; students: Student[]; onSave: (payload: CustomerInvoiceDraftPayload) => Promise<void>; onCancel: () => void; }
 
-const inputClass = 'w-full min-w-28 rounded-md border border-slate-200 bg-white px-2 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
+const inputClass = 'w-full min-w-28 rounded-md border border-slate-200 bg-white px-2 py-2 text-xs text-slate-800 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-400';
 const selectClass = `${inputClass} cursor-pointer`;
 const blankItem = (): DraftItem => ({ catalogId: '', description: '', category: 'other', price: '', currency: '', startDate: '', startTime: '' });
 const categoryForGroup = (group: string) => group === 'Courses' ? 'course' : group === 'Packages' ? 'package' : group === 'Training' ? 'training' : group === 'Activities' ? 'activity' : group === 'Accommodation' ? 'accommodation' : group === 'Shop' ? 'shop' : 'gear_rental';
-const noAccommodationValue = '__not_required__';
 const transferModes = ['Airport transfer', 'Hotel transfer', 'Taxi', 'Own transport'];
+const currentCairoDate = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
 export function CustomerInvoiceDraft({ catalog, students, onSave, onCancel }: Props) {
   const activeCatalog = useMemo(() => catalog.filter((item) => item.is_active), [catalog]);
-  const [date, setDate] = useState('');
+  const [date, setDate] = useState(currentCairoDate);
   const [studentId, setStudentId] = useState('');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -44,38 +44,34 @@ export function CustomerInvoiceDraft({ catalog, students, onSave, onCancel }: Pr
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const selectedStudent = students.find((student) => student.id === studentId);
-  const phoneOptions = Array.from(new Set(students.map((student) => student.whatsapp).filter((value): value is string => Boolean(value))));
   const accommodationNights = countAccommodationNights(arrival, departure);
   const accommodationOptions = activeCatalog.filter((item) => item.group === 'Accommodation' || item.category === 'accommodation');
   const currency = items.find((item) => item.currency)?.currency || 'EUR';
   const total = calculateCustomerDraftTotal(items, accommodationNights);
 
-  const changeItem = (index: number, value: string) => setItems((current) => current.map((item, itemIndex) => {
-    if (itemIndex !== index) return item;
-    const selected = activeCatalog.find((catalogItem) => catalogItem.id === value);
-    return selected ? { catalogId: selected.id, description: selected.name, category: selected.category || categoryForGroup(selected.group), price: selected.price == null ? '0' : String(selected.price), currency: selected.price_currency || currency, startDate: item.startDate, startTime: item.startTime } : value === '__custom__' ? { ...blankItem(), catalogId: value } : blankItem();
-  }));
-  const changeAccommodation = (catalogId: string) => {
-    setAccommodation(catalogId);
-    if (catalogId === noAccommodationValue || !catalogId) {
-      setItems((current) => current.filter((item) => item.category !== 'accommodation'));
-      return;
-    }
-    const room = accommodationOptions.find((item) => item.id === catalogId);
-    if (!room) return;
-    setItems((current) => [
-      ...current.filter((item) => item.category !== 'accommodation'),
-      {
-        catalogId: room.id,
-        description: room.name,
+  const changeAccommodation = (roomName: string) => {
+    setAccommodation(roomName);
+    setItems((current) => {
+      const otherItems = current.filter((item) => item.category !== 'accommodation');
+      if (!roomName.trim()) return otherItems;
+      const room = accommodationOptions.find((item) => item.name.toLowerCase() === roomName.trim().toLowerCase());
+      return [...otherItems, {
+        catalogId: room?.id || '__custom_accommodation__',
+        description: room?.name || roomName,
         category: 'accommodation',
-        price: room.price == null ? '0' : String(room.price),
-        currency: room.price_currency || currency,
+        price: room?.price == null ? '' : String(room.price),
+        currency: room?.price_currency || currency,
         startDate: arrival,
         startTime: '',
-      },
-    ]);
+      }];
+    });
   };
+  const changeItemDescription = (index: number, value: string) => setItems((current) => current.map((item, itemIndex) => {
+    if (itemIndex !== index) return item;
+    const selected = activeCatalog.find((catalogItem) => catalogItem.name.toLowerCase() === value.trim().toLowerCase());
+    if (selected) return { catalogId: selected.id, description: selected.name, category: selected.category || categoryForGroup(selected.group), price: selected.price == null ? '0' : String(selected.price), currency: selected.price_currency || currency, startDate: item.startDate, startTime: item.startTime };
+    return { ...item, catalogId: value ? '__custom__' : '', description: value, category: 'other', price: item.catalogId === '__custom__' ? item.price : '', currency: item.currency || currency };
+  }));
   const updateItem = (index: number, updates: Partial<DraftItem>) => setItems((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, ...updates } : item));
   const clearCustomerDetails = () => {
     setStudentId('');
@@ -106,7 +102,7 @@ export function CustomerInvoiceDraft({ catalog, students, onSave, onCancel }: Pr
     setWhatsapp(customer?.whatsapp || '');
     setArrival(customer?.arrival_date || '');
     setDeparture(customer?.departure_date || '');
-    setAccommodation(customer?.needs_accommodation === 0 ? noAccommodationValue : '');
+    setAccommodation('');
     const nextTransferStatus = customer?.transfer_status || (customer?.needs_airport_transfer ? 'required' : customer?.needs_airport_transfer === 0 ? 'not_required' : '');
     setTransferStatus(nextTransferStatus);
     const savedTransport = customer?.transportation_requirements?.trim() || '';
@@ -139,41 +135,34 @@ export function CustomerInvoiceDraft({ catalog, students, onSave, onCancel }: Pr
   const submit = async (event: React.FormEvent) => {
     event.preventDefault(); setError('');
     const nameParts = fullName.trim().split(/\s+/).filter(Boolean);
-    if (!date || nameParts.length < 2 || !/^\S+@\S+\.\S+$/.test(email.trim())) { setError('Enter the customer’s full name, a valid email, and invoice date.'); return; }
-    if (items.some((item) => !item.description.trim() || item.price === '' || !Number.isFinite(Number(item.price)) || Number(item.price) < 0)) { setError('Choose an item and enter a valid price. Free items may be entered as 0.'); return; }
+    if (nameParts.length < 2 || !/^\S+@\S+\.\S+$/.test(email.trim())) { setError('Enter the customer’s full name and a valid email.'); return; }
+    if (items.some((item) => !item.description.trim() || item.price === '' || !Number.isFinite(Number(item.price)) || Number(item.price) < 0)) { setError('Enter an item description and valid price. Free items may be entered as 0.'); return; }
     if (items.some((item) => item.category === 'accommodation') && accommodationNights < 1) { setError('Enter valid arrival and check-out dates for accommodation.'); return; }
     if (new Set(items.map((item) => item.currency).filter(Boolean)).size > 1) { setError('Invoice items must use the same currency.'); return; }
     if (arrival && departure && departure < arrival) { setError('Check-out date cannot be before arrival.'); return; }
     setSaving(true);
     try {
+      const invoiceDate = date || currentCairoDate();
       const payload: CustomerInvoiceDraftPayload = { customer: {
         student_id: studentId, first_name: nameParts[0], last_name: nameParts.slice(1).join(' '), email: email.trim(), phone: selectedStudent?.phone || '', whatsapp,
         whatsapp_status: whatsapp ? (selectedStudent?.whatsapp_status || 'available') : 'not_available', transfer_status: transferStatus,
-        needs_accommodation: accommodation === noAccommodationValue ? false : accommodation || items.some((item) => item.category === 'accommodation') ? true : null,
-        needs_airport_transfer: transferStatus === 'required' && transport === 'Airport transfer' ? true : transferStatus === 'not_required' ? false : null, arrival_date: arrival, departure_date: departure,
+        needs_accommodation: accommodation || items.some((item) => item.category === 'accommodation') ? true : selectedStudent?.needs_accommodation === 0 ? false : null,
+        needs_airport_transfer: transferStatus === 'required' ? true : transferStatus === 'not_required' ? false : null, arrival_date: arrival, departure_date: departure,
         flight_number: flight, airline_name: airline, flight_arrival_at: flightDate && flightTime ? `${flightDate}T${flightTime}` : '',
         transportation_requirements: transferStatus === 'not_required' ? 'Not required' : [transport, transportNotes].filter(Boolean).join(' · '), hotel_name: hotel, assigned_driver: driver, notes: comments,
         course_start_date: items.find((item) => item.startDate)?.startDate || '',
-      }, invoice: { issue_date: date, due_date: date, currency, tax_rate: 0, items: items.map((item) => ({ category: item.category, description: item.description.trim(), quantity: item.category === 'accommodation' ? accommodationNights : 1, unit_price: Number(item.price), ...(item.category === 'accommodation' ? { check_in_date: arrival, check_out_date: departure } : {}), ...(item.startDate ? { service_start_date: item.startDate } : {}), ...(item.startDate && item.startTime ? { service_start_time: item.startTime } : {}) })) } };
+      }, invoice: { issue_date: invoiceDate, due_date: invoiceDate, currency, tax_rate: 0, items: items.map((item) => ({ category: item.category, description: item.description.trim(), quantity: item.category === 'accommodation' ? accommodationNights : 1, unit_price: Number(item.price), ...(item.category === 'accommodation' ? { check_in_date: arrival, check_out_date: departure } : {}), ...(item.startDate ? { service_start_date: item.startDate } : {}), ...(item.startDate && item.startTime ? { service_start_time: item.startTime } : {}) })) } };
       await onSave(payload);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save the customer and invoice.'); }
     finally { setSaving(false); }
   };
 
-  const itemSelect = (item: DraftItem, index: number) => <ErpSelect aria-label={`Invoice item ${index + 1}`} className={selectClass} value={item.catalogId} onChange={(event) => changeItem(index, event.target.value)}>
-    <option value="">Choose item…</option>
-    {(['Courses', 'Training', 'Packages', 'Specialties', 'Activities', 'Shop', 'Gear rental'] as const).map((group) => {
-      const specialtyIds = new Set(['marine-ecology', 'equalization-online', 'mouthfill']);
-      const groupItems = activeCatalog.filter((entry) => group === 'Specialties' ? specialtyIds.has(entry.id) || entry.category === 'workshop' : entry.group === group && !(group === 'Courses' && (specialtyIds.has(entry.id) || entry.category === 'workshop')));
-      return groupItems.length ? <optgroup key={group} label={group === 'Training' ? 'Training sessions' : group}>{groupItems.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}{entry.price == null ? '' : ` · ${entry.price} ${entry.price_currency}`}</option>)}</optgroup> : null;
-    })}
-    <option value="__custom__">Custom item…</option>
-  </ErpSelect>;
+  const itemSuggestions = activeCatalog.map((entry) => <option key={entry.id} value={entry.name} label={entry.price == null ? entry.name : `${entry.price} ${entry.price_currency}`} />);
   const statusClass = `${selectClass} ${transferStatus === 'required' ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-100' : transferStatus === 'not_required' ? 'border-blue-300 bg-blue-50 text-blue-900 dark:bg-blue-950 dark:text-blue-100' : ''}`;
 
   return <tr className="bg-blue-50/60 align-top dark:bg-slate-900/70">
-    <td className="sticky left-0 z-[1] bg-blue-50 px-2 py-2 dark:bg-slate-900"><div className="flex gap-1"><button type="button" onClick={submit as unknown as React.MouseEventHandler<HTMLButtonElement>} aria-label="Save customer and create invoice" disabled={saving} className="rounded-md bg-emerald-600 p-1.5 text-white disabled:opacity-50">{saving ? <Loader2 className="animate-spin" size={16} /> : <Check size={16} />}</button><button type="button" onClick={onCancel} aria-label="Cancel new row" className="rounded-md bg-slate-200 p-1.5 text-slate-700 dark:bg-slate-800 dark:text-slate-200"><X size={16} /></button></div></td>
-    <td className="p-2"><ErpDateTimePicker aria-label="Date" type="date" className={inputClass} value={date} onChange={(event) => setDate(event.target.value)} /></td>
+    <td className="sticky left-0 z-[1] bg-blue-50 px-2 py-2 dark:bg-slate-900"><div className="flex gap-1"><button type="button" onClick={submit as unknown as React.MouseEventHandler<HTMLButtonElement>} aria-label="Save customer and create invoice" disabled={saving} className="rounded-md bg-emerald-600 p-1.5 text-white disabled:opacity-50">{saving ? <Loader2 className="animate-spin" size={16} /> : <Check size={16} />}</button><button type="button" onClick={onCancel} aria-label="Cancel new row" className="rounded-md bg-blue-100 p-1.5 text-blue-900 hover:bg-blue-200 dark:bg-slate-800 dark:text-blue-100 dark:hover:bg-slate-700"><X size={16} /></button></div></td>
+    <td className="p-2"><ErpDateTimePicker aria-label="Invoice date (defaults to today)" type="date" className={inputClass} value={date} onChange={(event) => setDate(event.target.value)} /></td>
     <td className="min-w-64 space-y-1 p-2">
       <ErpSelect aria-label="Use saved contact" className={selectClass} value={studentId} onChange={(event) => event.target.value ? selectCustomer(event.target.value) : clearCustomerDetails()}>
         <option value="">Use saved contact…</option>
@@ -183,13 +172,13 @@ export function CustomerInvoiceDraft({ catalog, students, onSave, onCancel }: Pr
       <input aria-label="Customer email" type="email" autoComplete="email" className={inputClass} placeholder="Email address" value={email} onChange={(event) => editCustomerIdentity(fullName, event.target.value)} />
       {selectedStudent && <div className="text-[10px] text-emerald-700 dark:text-emerald-300">Saved contact selected · contact details filled</div>}
     </td>
-    <td className="min-w-48 p-2"><ErpSelect aria-label="Customer WhatsApp number" className={`${selectClass} rounded-full font-semibold ${selectedStudent?.whatsapp_status === 'contacted' ? 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-200' : 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-100'}`} value={whatsapp} onChange={(event) => setWhatsapp(event.target.value)}><option value="">{selectedStudent?.whatsapp ? 'No WhatsApp' : 'Choose number…'}</option>{phoneOptions.map((phone) => <option key={phone} value={phone}>{phone}</option>)}</ErpSelect></td>
-    <td className="min-w-64 space-y-2 p-2">{items.map((item, index) => <div key={index} className="space-y-1 rounded-md border border-slate-200 p-1.5 dark:border-slate-700">{itemSelect(item, index)}{item.catalogId === '__custom__' && <input aria-label="Custom item description" className={inputClass} placeholder="Description" value={item.description} onChange={(event) => updateItem(index, { description: event.target.value })} />}<div className="flex gap-1"><input aria-label={`Item ${index + 1} price`} type="number" min="0" step="0.01" className={inputClass} placeholder="Price (0 allowed)" value={item.price} onChange={(event) => updateItem(index, { price: event.target.value })} /><ErpSelect aria-label={`Item ${index + 1} currency`} className={selectClass} value={item.currency || currency} onChange={(event) => updateItem(index, { currency: event.target.value })}><option>EUR</option><option>EGP</option></ErpSelect></div>{item.category === 'accommodation' && accommodationNights > 0 && <p className="text-[10px] text-violet-700 dark:text-violet-300">{accommodationNights} nights · total {new Intl.NumberFormat('en', { style: 'currency', currency: item.currency || currency }).format(accommodationNights * Number(item.price || 0))}</p>}<div className="grid grid-cols-2 gap-1"><ErpDateTimePicker aria-label={`Item ${index + 1} start date`} type="date" className={inputClass} value={item.startDate} onChange={(event) => updateItem(index, { startDate: event.target.value, startTime: event.target.value ? item.startTime : '' })} /><ErpDateTimePicker aria-label={`Item ${index + 1} start time`} type="time" disabled={!item.startDate} className={`${inputClass} disabled:cursor-not-allowed disabled:opacity-50`} value={item.startTime} onChange={(event) => updateItem(index, { startTime: event.target.value })} /></div>{items.length > 1 && <button type="button" className="text-[10px] text-rose-600" onClick={() => setItems((current) => current.filter((_, i) => i !== index))}>Remove item</button>}</div>)}<button type="button" className="inline-flex items-center gap-1 px-1 py-1 text-[11px] font-semibold text-blue-700" onClick={() => setItems((current) => [...current, blankItem()])}><Plus size={13} />Add item</button></td>
-    <td className="min-w-36 p-2 text-xs text-slate-600">{items.filter((item) => item.startDate).map((item, index) => <div key={`${item.description}-${index}`} className="mb-1 whitespace-nowrap">{item.description}: {item.startDate}{item.startTime ? ` · ${item.startTime}` : ''}</div>)}{!items.some((item) => item.startDate) && <span className="text-slate-400">Set dates per item</span>}</td>
-    <td className="min-w-56 space-y-1 p-2"><ErpSelect aria-label="Accommodation room" className={selectClass} value={accommodation} onChange={(event) => changeAccommodation(event.target.value)}><option value="">Choose room…</option><option value={noAccommodationValue}>No accommodation</option>{accommodationOptions.map((room) => <option key={room.id} value={room.id}>{room.name}{room.price == null ? '' : ` · ${room.price} ${room.price_currency} / night`}</option>)}</ErpSelect><ErpDateTimePicker aria-label="Accommodation check-in date" type="date" className={inputClass} value={arrival} onChange={(event) => { setArrival(event.target.value); setItems((current) => current.map((item) => item.category === 'accommodation' ? { ...item, startDate: event.target.value } : item)); }} /><ErpDateTimePicker aria-label="Accommodation check-out date" type="date" min={arrival || undefined} className={inputClass} value={departure} onChange={(event) => setDeparture(event.target.value)} />{accommodationNights > 0 && <span className="block text-[10px] text-slate-500">{accommodationNights} {accommodationNights === 1 ? 'night' : 'nights'}{items.find((item) => item.category === 'accommodation') ? ` · ${new Intl.NumberFormat('en', { style: 'currency', currency: items.find((item) => item.category === 'accommodation')?.currency || currency }).format(accommodationNights * Number(items.find((item) => item.category === 'accommodation')?.price || 0))}` : ''}</span>}</td>
-    <td className="min-w-40 p-2 text-xs text-slate-600">{arrival || departure ? <span className="whitespace-nowrap">{arrival || '—'} → {departure || '—'}</span> : <span className="text-slate-400">Dates not set</span>}</td>
-    <td className="min-w-64 space-y-1 p-2"><ErpSelect aria-label="Transportation status" className={statusClass} value={transferStatus} onChange={(event) => setTransferStatus(event.target.value as typeof transferStatus)}><option value="">Choose transfer…</option><option value="required">Airport transfer · Required</option><option value="not_required">Not required</option><option value="confirm_later">Confirm later</option><option value="arranged">Arranged</option></ErpSelect>{transferStatus === 'required' && <ErpSelect aria-label="Transfer type" className={selectClass} value={transport} onChange={(event) => setTransport(event.target.value)}><option value="">Choose type…</option>{transferModes.map((mode) => <option key={mode}>{mode}</option>)}</ErpSelect>}<input aria-label="Transportation details" className={inputClass} placeholder="Pickup or transport details" value={transportNotes} onChange={(event) => setTransportNotes(event.target.value)} /><input aria-label="Flight number and airline" className={inputClass} placeholder="Flight number | Airline" value={[flight, airline].filter(Boolean).join(' | ')} onChange={(event) => { const [nextFlight = '', ...rest] = event.target.value.split('|'); setFlight(nextFlight.trim()); setAirline(rest.join('|').trim()); }} /><div className="flex gap-1"><ErpDateTimePicker aria-label="Flight arrival date" type="date" className={inputClass} value={flightDate} onChange={(event) => setFlightDate(event.target.value)} /><ErpDateTimePicker aria-label="Flight arrival time" type="time" className={inputClass} value={flightTime} onChange={(event) => setFlightTime(event.target.value)} /></div><div className="flex gap-1"><input aria-label="Hotel name" className={inputClass} placeholder="Hotel" value={hotel} onChange={(event) => setHotel(event.target.value)} /><input aria-label="Assigned driver" className={inputClass} placeholder="Driver" value={driver} onChange={(event) => setDriver(event.target.value)} /></div></td>
-    <td className="p-2 text-right font-data text-slate-500">{total ? new Intl.NumberFormat('en', { style: 'currency', currency, maximumFractionDigits: 2 }).format(0) : '—'}</td><td className="p-2 text-right font-data text-slate-700 dark:text-slate-200">{total ? new Intl.NumberFormat('en', { style: 'currency', currency, maximumFractionDigits: 2 }).format(total) : '—'}</td>
+    <td className="min-w-48 p-2"><input aria-label="Customer WhatsApp number" type="tel" autoComplete="tel" className={`${inputClass} rounded-full font-semibold`} placeholder="Type WhatsApp number" value={whatsapp} onChange={(event) => setWhatsapp(event.target.value)} /></td>
+    <td className="min-w-64 space-y-2 p-2">{items.map((item, index) => <div key={index} className="space-y-1 rounded-md border border-slate-200 p-1.5 dark:border-slate-700"><input aria-label={`Item ${index + 1} description`} list={`customer-invoice-items-${index}`} maxLength={200} className={inputClass} placeholder="Type item or choose a suggestion" value={item.description} onChange={(event) => changeItemDescription(index, event.target.value)} /><datalist id={`customer-invoice-items-${index}`}>{itemSuggestions}</datalist><div className="flex gap-1"><input aria-label={`Item ${index + 1} price`} type="number" min="0" step="0.01" className={inputClass} placeholder="Price (0 allowed)" value={item.price} onChange={(event) => updateItem(index, { price: event.target.value })} /><ErpSelect aria-label={`Item ${index + 1} currency`} className={selectClass} value={item.currency || currency} onChange={(event) => updateItem(index, { currency: event.target.value })}><option>EUR</option><option>EGP</option></ErpSelect></div>{item.category === 'accommodation' && accommodationNights > 0 && <p className="text-[10px] text-violet-700 dark:text-violet-300">{accommodationNights} nights · total {new Intl.NumberFormat('en', { style: 'currency', currency: item.currency || currency }).format(accommodationNights * Number(item.price || 0))}</p>}<div className="grid grid-cols-2 gap-1"><ErpDateTimePicker aria-label={`Item ${index + 1} start date`} type="date" className={inputClass} value={item.startDate} onChange={(event) => updateItem(index, { startDate: event.target.value, startTime: event.target.value ? item.startTime : '' })} /><ErpDateTimePicker aria-label={`Item ${index + 1} start time`} type="time" disabled={!item.startDate} className={`${inputClass} disabled:cursor-not-allowed disabled:opacity-50`} value={item.startTime} onChange={(event) => updateItem(index, { startTime: event.target.value })} /></div>{items.length > 1 && <button type="button" className="text-[10px] text-rose-600" onClick={() => setItems((current) => current.filter((_, i) => i !== index))}>Remove item</button>}</div>)}<button type="button" className="inline-flex items-center gap-1 px-1 py-1 text-[11px] font-semibold text-blue-700" onClick={() => setItems((current) => [...current, blankItem()])}><Plus size={13} />Add item</button></td>
+    <td className="min-w-36 p-2 text-xs text-blue-900 dark:text-blue-100">{items.filter((item) => item.startDate).map((item, index) => <div key={`${item.description}-${index}`} className="mb-1 whitespace-nowrap">{item.description}: {item.startDate}{item.startTime ? ` · ${item.startTime}` : ''}</div>)}{!items.some((item) => item.startDate) && <span>Set dates per item</span>}</td>
+    <td className="min-w-56 space-y-1 p-2"><input aria-label="Accommodation room or lodging" list="customer-accommodation-items" className={inputClass} placeholder="Type room or lodging" value={accommodation} onChange={(event) => changeAccommodation(event.target.value)} /><datalist id="customer-accommodation-items">{accommodationOptions.map((room) => <option key={room.id} value={room.name} label={room.price == null ? room.name : `${room.price} ${room.price_currency} / night`} />)}</datalist><ErpDateTimePicker aria-label="Accommodation check-in date" type="date" className={inputClass} value={arrival} onChange={(event) => { setArrival(event.target.value); setItems((current) => current.map((item) => item.category === 'accommodation' ? { ...item, startDate: event.target.value } : item)); }} /><ErpDateTimePicker aria-label="Accommodation check-out date" type="date" min={arrival || undefined} value={departure} onChange={(event) => setDeparture(event.target.value)} className={inputClass} />{accommodationNights > 0 && <span className="block text-[10px] text-slate-700 dark:text-slate-300">{accommodationNights} {accommodationNights === 1 ? 'night' : 'nights'}{items.find((item) => item.category === 'accommodation') ? ` · ${new Intl.NumberFormat('en', { style: 'currency', currency: items.find((item) => item.category === 'accommodation')?.currency || currency }).format(accommodationNights * Number(items.find((item) => item.category === 'accommodation')?.price || 0))}` : ''}</span>}</td>
+    <td className="min-w-40 p-2 text-xs text-blue-900 dark:text-blue-100">{arrival || departure ? <span className="whitespace-nowrap">{arrival || '—'} → {departure || '—'}</span> : <span>Dates not set</span>}</td>
+    <td className="min-w-64 space-y-1 p-2"><ErpSelect aria-label="Transportation status" className={statusClass} value={transferStatus} onChange={(event) => setTransferStatus(event.target.value as typeof transferStatus)}><option value="">Choose transfer…</option><option value="required">Airport transfer · Required</option><option value="not_required">Not required</option><option value="confirm_later">Confirm later</option><option value="arranged">Arranged</option></ErpSelect>{transferStatus === 'required' && <input aria-label="Transfer type" list="customer-transfer-modes" className={inputClass} placeholder="Type transfer type" value={transport} onChange={(event) => setTransport(event.target.value)} />}<datalist id="customer-transfer-modes">{transferModes.map((mode) => <option key={mode} value={mode} />)}</datalist><input aria-label="Transportation details" className={inputClass} placeholder="Pickup or transport details" value={transportNotes} onChange={(event) => setTransportNotes(event.target.value)} /><input aria-label="Flight number and airline" className={inputClass} placeholder="Flight number | Airline" value={[flight, airline].filter(Boolean).join(' | ')} onChange={(event) => { const [nextFlight = '', ...rest] = event.target.value.split('|'); setFlight(nextFlight.trim()); setAirline(rest.join('|').trim()); }} /><div className="flex gap-1"><ErpDateTimePicker aria-label="Flight arrival date" type="date" className={inputClass} value={flightDate} onChange={(event) => setFlightDate(event.target.value)} /><ErpDateTimePicker aria-label="Flight arrival time" type="time" className={inputClass} value={flightTime} onChange={(event) => setFlightTime(event.target.value)} /></div><div className="flex gap-1"><input aria-label="Hotel name" className={inputClass} placeholder="Hotel" value={hotel} onChange={(event) => setHotel(event.target.value)} /><input aria-label="Assigned driver" className={inputClass} placeholder="Driver" value={driver} onChange={(event) => setDriver(event.target.value)} /></div></td>
+    <td className="p-2 text-right font-data text-slate-700 dark:text-slate-300">{total ? new Intl.NumberFormat('en', { style: 'currency', currency, maximumFractionDigits: 2 }).format(0) : '—'}</td><td className="p-2 text-right font-data text-slate-700 dark:text-slate-200">{total ? new Intl.NumberFormat('en', { style: 'currency', currency, maximumFractionDigits: 2 }).format(total) : '—'}</td>
     <td className="min-w-48 p-2"><textarea aria-label="Comments" className={inputClass} rows={2} placeholder="Comments" value={comments} onChange={(event) => setComments(event.target.value)} />{error && <div role="alert" className="mt-2 min-w-48 text-[11px] font-medium text-rose-600">{error}</div>}</td>
   </tr>;
 }
